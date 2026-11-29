@@ -4123,6 +4123,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getThreadProjection: "orchestration.getThreadProjection",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
+  getAntigravitySwarm: "orchestration.getAntigravitySwarm",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
@@ -4645,6 +4646,113 @@ export class OrchestrationV2GetNativeChildWorkError extends Schema.TaggedError<O
   }
 }
 
+export const OrchestrationV2GetAntigravitySwarmInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type OrchestrationV2GetAntigravitySwarmInput =
+  typeof OrchestrationV2GetAntigravitySwarmInput.Type;
+
+export const OrchestrationV2AntigravitySwarmMemberState = Schema.Literals([
+  "working",
+  "waiting",
+  "stopped",
+  "killed",
+]);
+export type OrchestrationV2AntigravitySwarmMemberState =
+  typeof OrchestrationV2AntigravitySwarmMemberState.Type;
+
+export const OrchestrationV2AntigravitySwarmMember = Schema.Struct({
+  name: Schema.String,
+  conversationId: Schema.NullOr(Schema.String),
+  role: Schema.String,
+  model: Schema.NullOr(Schema.String),
+  state: OrchestrationV2AntigravitySwarmMemberState,
+  workspaceMode: Schema.NullOr(Schema.String),
+  lastReadSeq: Schema.NullOr(NonNegativeInt),
+  waitSince: Schema.NullOr(NonNegativeInt),
+  childThreadId: Schema.NullOr(ThreadId),
+});
+export type OrchestrationV2AntigravitySwarmMember =
+  typeof OrchestrationV2AntigravitySwarmMember.Type;
+
+export const OrchestrationV2AntigravitySwarmPlanTask = Schema.Struct({
+  title: Schema.String,
+  owner: Schema.NullOr(Schema.String),
+  status: Schema.NullOr(Schema.String),
+});
+export type OrchestrationV2AntigravitySwarmPlanTask =
+  typeof OrchestrationV2AntigravitySwarmPlanTask.Type;
+
+export const OrchestrationV2AntigravitySwarmPlanGroup = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  goal: Schema.NullOr(Schema.String),
+  tasks: Schema.Array(OrchestrationV2AntigravitySwarmPlanTask),
+});
+export type OrchestrationV2AntigravitySwarmPlanGroup =
+  typeof OrchestrationV2AntigravitySwarmPlanGroup.Type;
+
+export const OrchestrationV2AntigravitySwarmPlan = Schema.Struct({
+  title: Schema.NullOr(Schema.String),
+  goalLine: Schema.NullOr(Schema.String),
+  groups: Schema.Array(OrchestrationV2AntigravitySwarmPlanGroup),
+});
+export type OrchestrationV2AntigravitySwarmPlan = typeof OrchestrationV2AntigravitySwarmPlan.Type;
+
+export const OrchestrationV2AntigravitySwarmScreenshot = Schema.Struct({
+  seq: NonNegativeInt,
+  agent: Schema.String,
+  path: Schema.String,
+  caption: Schema.String,
+  time: Schema.NullOr(Schema.String),
+});
+export type OrchestrationV2AntigravitySwarmScreenshot =
+  typeof OrchestrationV2AntigravitySwarmScreenshot.Type;
+
+export const OrchestrationV2AntigravitySwarmPost = Schema.Struct({
+  seq: NonNegativeInt,
+  agent: Schema.String,
+  channel: Schema.String,
+  time: Schema.NullOr(Schema.String),
+  text: Schema.String,
+  mentions: Schema.Array(Schema.String),
+});
+export type OrchestrationV2AntigravitySwarmPost = typeof OrchestrationV2AntigravitySwarmPost.Type;
+
+export const OrchestrationV2AntigravitySwarmSnapshot = Schema.Struct({
+  swarmId: Schema.String,
+  title: Schema.NullOr(Schema.String),
+  createdAt: Schema.NullOr(Schema.String),
+  parentThreadId: ThreadId,
+  members: Schema.Array(OrchestrationV2AntigravitySwarmMember),
+  plan: Schema.NullOr(OrchestrationV2AntigravitySwarmPlan),
+  posts: Schema.Array(OrchestrationV2AntigravitySwarmPost),
+  totalPosts: NonNegativeInt,
+  truncatedPosts: Schema.Boolean,
+  channels: Schema.Array(Schema.String),
+  screenshots: Schema.Array(OrchestrationV2AntigravitySwarmScreenshot),
+});
+export type OrchestrationV2AntigravitySwarmSnapshot =
+  typeof OrchestrationV2AntigravitySwarmSnapshot.Type;
+
+export const OrchestrationV2GetAntigravitySwarmResult = Schema.Struct({
+  swarm: Schema.NullOr(OrchestrationV2AntigravitySwarmSnapshot),
+});
+export type OrchestrationV2GetAntigravitySwarmResult =
+  typeof OrchestrationV2GetAntigravitySwarmResult.Type;
+
+export class OrchestrationV2GetAntigravitySwarmError extends Schema.TaggedError<OrchestrationV2GetAntigravitySwarmError>()(
+  "OrchestrationV2GetAntigravitySwarmError",
+  {
+    threadId: ThreadId,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return "Failed to read Antigravity swarm state.";
+  }
+}
+
 const WORKFLOW_FILE_ERROR_MESSAGES = {
   "invalid-path": "Workflow files must be absolute paths with the expected extension.",
   "root-unavailable": "Workflow file root unavailable.",
@@ -4836,6 +4944,10 @@ export const OrchestrationV2RpcSchemas = {
   getNativeChildWork: {
     input: OrchestrationV2GetNativeChildWorkInput,
     output: OrchestrationV2GetNativeChildWorkResult,
+  },
+  getAntigravitySwarm: {
+    input: OrchestrationV2GetAntigravitySwarmInput,
+    output: OrchestrationV2GetAntigravitySwarmResult,
   },
   getTurnItem: {
     input: OrchestrationV2GetTurnItemInput,

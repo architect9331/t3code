@@ -1645,6 +1645,39 @@ export const readAntigravityPendingReply = Effect.fn("readAntigravityPendingRepl
  * says it was killed. Returns the launching tool call ids of children with neither; none when the
  * records prove nothing.
  */
+export const readAntigravityDetachedConversationByTaskId = Effect.fn(
+  "readAntigravityDetachedConversationByTaskId",
+)(function* (input: {
+  readonly profileDirectory: string;
+  readonly rootSessionId: string;
+}): Effect.fn.Return<ReadonlyMap<string, ReadonlyArray<string>>> {
+  if (!NATIVE_ID.test(input.rootSessionId)) return new Map();
+  const read = async (): Promise<ReadonlyMap<string, ReadonlyArray<string>>> => {
+    const profileRoot = await antigravityProfileRoot(input.profileDirectory);
+    const childIds =
+      profileRoot === undefined
+        ? undefined
+        : await listDetachedChildIds(profileRoot, input.rootSessionId);
+    if (profileRoot === undefined || childIds === undefined) return new Map();
+    const byTaskId = new Map<string, Array<string>>();
+    for (const childId of childIds) {
+      const messages = await readInbox(profileRoot, childId).catch(() => []);
+      for (const message of messages) {
+        const launch = detachedLaunchCall(message, input.rootSessionId);
+        if (launch === undefined) continue;
+        const list = byTaskId.get(launch.id) ?? [];
+        if (!list.includes(childId)) list.push(childId);
+        byTaskId.set(launch.id, list);
+      }
+    }
+    return byTaskId;
+  };
+  return yield* Effect.tryPromise({
+    try: read,
+    catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+  }).pipe(Effect.orElseSucceed((): ReadonlyMap<string, ReadonlyArray<string>> => new Map()));
+});
+
 export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenAtWork")(
   function* (input: {
     readonly profileDirectory: string;

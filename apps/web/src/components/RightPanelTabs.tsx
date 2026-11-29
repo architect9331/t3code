@@ -58,6 +58,7 @@ import {
   MessagesSquare,
   Plus,
   TerminalSquare,
+  Users,
   Volume2Icon,
   VolumeOffIcon,
 } from "lucide-react";
@@ -643,6 +644,8 @@ function surfaceTitle(
         surface,
         resolve(msg("Thread on {label}", { label: surface.label })),
       );
+    case "swarm":
+      return resolve(msg("Swarm"));
     case "preview": {
       const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
       if (!snapshot || snapshot.navStatus._tag === "Idle") return resolve(msg("Browser"));
@@ -737,6 +740,8 @@ function SurfaceIcon({
       return <SideChatTabIcon environmentId={environmentId} threadId={surface.threadId} />;
     case "linked-thread":
       return <MessagesSquare className="size-3 shrink-0" />;
+    case "swarm":
+      return <Users className="size-3 shrink-0" />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />

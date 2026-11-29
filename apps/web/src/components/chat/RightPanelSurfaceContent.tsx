@@ -37,6 +37,9 @@ const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
 );
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
+const SwarmPanel = lazy(() =>
+  import("./SwarmPanel").then((module) => ({ default: module.SwarmPanel })),
+);
 
 type RightPanelTerminalProps = Omit<
   PersistentThreadTerminalPanelProps,
@@ -232,6 +235,18 @@ export function RightPanelSurfaceContent(props: {
       );
     case "pull-requests":
       return <ThreadPullRequestsPanel threadRef={threadRef} />;
+    case "swarm":
+      return (
+        <Suspense fallback={null}>
+          <SwarmPanel
+            key={scopedThreadKey(threadRef)}
+            environmentId={props.environmentId}
+            threadRef={threadRef}
+            workspaceRoot={props.files.workspaceRoot}
+            visible={visible && props.activeSurfaceId === surface.id}
+          />
+        </Suspense>
+      );
     case "thread":
       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
       return (
