@@ -1012,8 +1012,15 @@ function normalizeAntigravitySwarmToolPresentation(toolCall: AcpToolCallState): 
 
 export function antigravitySwarmAddChildSessionId(toolCall: AcpToolCallState): string | null {
   const output = toolCall.data.rawOutput;
-  if (!Predicate.isObject(output) || typeof output.conversation_id !== "string") return null;
-  const id = output.conversation_id.trim();
+  if (!Predicate.isObject(output)) return null;
+  const candidate =
+    typeof output.conversation_id === "string"
+      ? output.conversation_id
+      : typeof output.conversationId === "string"
+        ? output.conversationId
+        : null;
+  if (candidate === null) return null;
+  const id = candidate.trim();
   return id.length > 0 ? id : null;
 }
 

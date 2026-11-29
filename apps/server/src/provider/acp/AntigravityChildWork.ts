@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- node:sqlite reads the native session database read-only.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
@@ -35,6 +36,7 @@ const INVOKE_SUBAGENT_STEP_TYPE = 127;
 
 // One open reads at most this much; past any bound the batch view stays as it was.
 const MAX_STEP_BYTES = 1024 * 1024;
+const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const MAX_INVOKE_ROWS = 200;
 const MAX_SCAN_BYTES = 8 * 1024 * 1024;
 const MAX_CHILDREN = 16;
@@ -42,8 +44,9 @@ const TRANSCRIPT_BYTE_CAP = 256 * 1024;
 const BATCH_TRANSCRIPT_BYTES = 512 * 1024;
 const STEP_TEXT_CAP = 4_000;
 const TOOL_INPUT_CAP = 1_000;
-const MAX_MESSAGE_FILES = 256;
-const MAX_DETACHED_CHILDREN = 64;
+const MAX_MESSAGE_FILES = 8_192;
+const MAX_DETACHED_CHILDREN = 4_096;
+const MAX_PARSED_MESSAGE_CACHE = 16_384;
 
 /** T3's title for a batch whose launch text it never saw. */
 export const ANTIGRAVITY_SUBAGENT_BATCH_TITLE = "Antigravity subagent batch";
@@ -1167,30 +1170,30 @@ export const readAntigravityChildWork = Effect.fn("readAntigravityChildWork")(fu
   });
 });
 
-const decodeChildMessage = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      sender: Schema.String,
-      content: Schema.optional(Schema.String),
-      sourceMetadata: Schema.optional(
-        Schema.Struct({
-          tool: Schema.optional(
-            Schema.Struct({
-              conversationId: Schema.optional(Schema.String),
-              toolCall: Schema.optional(
-                Schema.Struct({
-                  id: Schema.String,
-                  name: Schema.String,
-                  argumentsJson: Schema.optional(Schema.String),
-                }),
-              ),
-            }),
-          ),
-        }),
-      ),
-    }),
-  ),
+const ChildMessageSchema = Schema.fromJsonString(
+  Schema.Struct({
+    sender: Schema.String,
+    content: Schema.optional(Schema.String),
+    sourceMetadata: Schema.optional(
+      Schema.Struct({
+        tool: Schema.optional(
+          Schema.Struct({
+            conversationId: Schema.optional(Schema.String),
+            toolCall: Schema.optional(
+              Schema.Struct({
+                id: Schema.String,
+                name: Schema.String,
+                argumentsJson: Schema.optional(Schema.String),
+              }),
+            ),
+          }),
+        ),
+      }),
+    ),
+  }),
 );
+const decodeChildMessage = Schema.decodeUnknownOption(ChildMessageSchema);
+type ChildMessage = Schema.Schema.Type<typeof ChildMessageSchema>;
 
 const decodeDetachedSubagent = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -1206,8 +1209,60 @@ const decodeDetachedSubagent = Schema.decodeUnknownOption(
   ),
 );
 
-/** A conversation's inbox. Throws past a bound or on a file it cannot read, so nothing is proven. */
-async function readInbox(profileRoot: string, conversationId: string) {
+interface CachedChildMessage {
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly message: ChildMessage | undefined;
+}
+
+const parsedChildMessageCache = new Map<string, CachedChildMessage>();
+
+function trimParsedChildMessageCache() {
+  if (parsedChildMessageCache.size <= MAX_PARSED_MESSAGE_CACHE) return;
+  const excess = parsedChildMessageCache.size - Math.floor(MAX_PARSED_MESSAGE_CACHE * 0.75);
+  let removed = 0;
+  for (const key of parsedChildMessageCache.keys()) {
+    parsedChildMessageCache.delete(key);
+    removed += 1;
+    if (removed >= excess) break;
+  }
+}
+
+async function readInboxFile(inboxPath: string, name: string): Promise<ChildMessage | undefined> {
+  const filePath = NodePath.join(inboxPath, name);
+  const info = await NodeFSP.lstat(filePath).catch(() => undefined);
+  if (info === undefined || info.isSymbolicLink() || !info.isFile()) return undefined;
+  if (info.size > MAX_MESSAGE_BYTES) return undefined;
+  const cached = parsedChildMessageCache.get(filePath);
+  if (cached !== undefined && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
+    return cached.message;
+  }
+  const raw = await NodeFSP.readFile(filePath, "utf8").catch(() => undefined);
+  if (raw === undefined) return undefined;
+  const decoded = Option.getOrUndefined(decodeChildMessage(raw));
+  // Only retain full `content` when the message is a subagent/swarm launch to keep cache memory small.
+  const toolName = decoded?.sourceMetadata?.tool?.toolCall?.name;
+  const message: ChildMessage | undefined =
+    decoded === undefined
+      ? undefined
+      : toolName === "invoke_subagent" || toolName === "swarm"
+        ? decoded
+        : {
+            sender: decoded.sender,
+            ...(decoded.sourceMetadata === undefined
+              ? {}
+              : { sourceMetadata: decoded.sourceMetadata }),
+          };
+  parsedChildMessageCache.set(filePath, { size: info.size, mtimeMs: info.mtimeMs, message });
+  trimParsedChildMessageCache();
+  return message;
+}
+
+/** A conversation's inbox. Skips unreadable or oversized individual files so one sibling never blinds the session. */
+async function readInbox(
+  profileRoot: string,
+  conversationId: string,
+): Promise<ReadonlyArray<ChildMessage>> {
   const directory = ["antigravity-acp", "brain", conversationId, ".system_generated", "messages"];
   const inbox = await antigravityManagedPath(profileRoot, directory, "directory");
   if (inbox === undefined) return [];
@@ -1215,17 +1270,10 @@ async function readInbox(profileRoot: string, conversationId: string) {
   const names = (await NodeFSP.readdir(inbox.path)).filter(
     (name) => name.endsWith(".json") && name !== "read.json",
   );
-  if (names.length > MAX_MESSAGE_FILES) throw new Error("Too many messages");
-  return Promise.all(
-    names.map(async (name) => {
-      const file = await antigravityManagedPath(profileRoot, [...directory, name], "file");
-      if (file === undefined || file.info.size > MAX_STEP_BYTES) throw new Error("Unreadable");
-      return Option.getOrThrow(decodeChildMessage(await NodeFSP.readFile(file.path, "utf8")));
-    }),
-  );
+  if (names.length > MAX_MESSAGE_FILES) return [];
+  const results = await Promise.all(names.map((name) => readInboxFile(inbox.path, name)));
+  return results.filter((entry): entry is ChildMessage => entry !== undefined);
 }
-
-type ChildMessage = Awaited<ReturnType<typeof readInbox>>[number];
 
 async function listDetachedChildIds(
   profileRoot: string,
@@ -1352,14 +1400,13 @@ async function findDetachedInvokeRecord(
   const matches: Array<InvokeRecord & { readonly isSwarm: boolean }> = [];
   for (const childId of childIds) {
     const messages = await readInbox(profileRoot, childId).catch(() => undefined);
-    // An unreadable or oversized sibling inbox could also claim this id, so uniqueness is unproven.
-    if (messages === undefined) return undefined;
+    if (messages === undefined) continue;
     const launchMessage = messages.find(
       (message) => detachedLaunchCall(message, rootSessionId)?.id === nativeTaskId,
     );
     if (launchMessage === undefined) continue;
     const subagent = await readDetachedSubagent(profileRoot, rootSessionId, childId);
-    if (subagent === undefined) return undefined;
+    if (subagent === undefined) continue;
     const call = launchMessage.sourceMetadata?.tool?.toolCall;
     const isSwarm = call?.name === "swarm";
     const argumentsJson = call?.argumentsJson;
@@ -1441,7 +1488,7 @@ async function hasUnreadWakingInboxMessage(
       [...directory, "read.json"],
       "file",
     );
-    if (receiptFile === undefined || receiptFile.info.size > MAX_STEP_BYTES) return false;
+    if (receiptFile === undefined || receiptFile.info.size > MAX_MESSAGE_BYTES) return false;
     const rawReceipts = await NodeFSP.readFile(receiptFile.path, "utf8").catch(() => undefined);
     if (rawReceipts === undefined) return false;
     const decodedReceipts = decodeReadReceipts(rawReceipts);
@@ -1451,9 +1498,17 @@ async function hasUnreadWakingInboxMessage(
   for (const name of messageNames) {
     const fileId = name.slice(0, -5);
     if (readReceipts[fileId] === true) continue;
-    const file = await antigravityManagedPath(profileRoot, [...directory, name], "file");
-    if (file === undefined || file.info.size > MAX_STEP_BYTES) continue;
-    const raw = await NodeFSP.readFile(file.path, "utf8").catch(() => undefined);
+    const filePath = NodePath.join(inbox.path, name);
+    const info = await NodeFSP.lstat(filePath).catch(() => undefined);
+    if (
+      info === undefined ||
+      info.isSymbolicLink() ||
+      !info.isFile() ||
+      info.size > MAX_MESSAGE_BYTES
+    ) {
+      continue;
+    }
+    const raw = await NodeFSP.readFile(filePath, "utf8").catch(() => undefined);
     if (raw === undefined) continue;
     const decoded = decodeInboxPriorityMessage(raw);
     if (Option.isNone(decoded)) continue;

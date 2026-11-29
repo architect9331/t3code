@@ -1148,4 +1148,114 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         ]);
       }),
   );
+
+  it.effect(
+    "reads detached subagents beyond 64 children and skips unreadable sibling messages",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-many-children-" });
+        const writeFile = (segments: ReadonlyArray<string>, body: string) => {
+          const file = path.join(profile, "antigravity-acp", "brain", ...segments);
+          return fs
+            .makeDirectory(path.dirname(file), { recursive: true })
+            .pipe(Effect.andThen(fs.writeFileString(file, body)));
+        };
+
+        // Populate 70 historical sibling subagents (> old 64 cap) plus a corrupt message file on sibling 0.
+        for (let i = 0; i < 70; i += 1) {
+          const siblingId = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+          yield* writeFile(
+            [ROOT, ".system_generated", "subagents", `${siblingId}.json`],
+            JSON.stringify({
+              conversationId: siblingId,
+              subagentDescriptor: { typeName: "research", role: `Sibling ${i}` },
+              state: "SUBAGENT_STATE_ALIVE",
+            }),
+          );
+          yield* writeFile(
+            [siblingId, ".system_generated", "messages", "launch.json"],
+            i === 0
+              ? "{not-valid-json"
+              : JSON.stringify({
+                  sender: ROOT,
+                  content: `Task ${i}`,
+                  sourceMetadata: {
+                    tool: {
+                      conversationId: ROOT,
+                      toolCall: { id: `call_hist_${i}`, name: "invoke_subagent" },
+                    },
+                  },
+                }),
+          );
+        }
+
+        // The 71st child is the active target we want to read.
+        yield* writeFile(
+          [ROOT, ".system_generated", "subagents", `${CHILD}.json`],
+          JSON.stringify({
+            conversationId: CHILD,
+            subagentDescriptor: { typeName: "research", role: "Target Auditor" },
+            state: "SUBAGENT_STATE_ALIVE",
+          }),
+        );
+        yield* writeFile(
+          [CHILD, ".system_generated", "messages", "launch.json"],
+          JSON.stringify({
+            sender: ROOT,
+            content: "Audit target",
+            sourceMetadata: {
+              tool: {
+                conversationId: ROOT,
+                toolCall: {
+                  id: "call_target_71",
+                  name: "invoke_subagent",
+                  argumentsJson: JSON.stringify({
+                    TypeName: "research",
+                    Role: "Target Auditor",
+                    Prompt: "Audit target",
+                  }),
+                },
+              },
+            },
+          }),
+        );
+        yield* writeFile(
+          [CHILD, ".system_generated", "logs", "transcript.jsonl"],
+          `${JSON.stringify({
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            thinking: "Auditing target module.",
+            content: "Audit complete.",
+          })}\n`,
+        );
+
+        const entries = yield* readAntigravitySubagentTranscript({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+          nativeTaskId: "call_target_71",
+          launch: { title: "Target Auditor", prompt: "Audit target" },
+          siblings: [],
+          finalize: true,
+        });
+        expect(entries.map((entry) => entry.kind)).toEqual(["reasoning", "assistant_message"]);
+
+        const work = yield* read(profile, "call_target_71", {
+          title: "Target Auditor",
+          prompt: "Audit target",
+        });
+        expect(work).toHaveLength(1);
+        expect(work[0]?.conversationId).toBe(CHILD);
+        expect(work[0]?.steps?.at(-1)?.text).toBe("Audit complete.");
+
+        const atWork = yield* readAntigravityChildrenAtWork({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+          toolCallIds: ["call_target_71"],
+        });
+        expect(atWork).toEqual(["call_target_71"]);
+      }),
+  );
 });
